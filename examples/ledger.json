@@ -1,0 +1,12 @@
+{
+  "request": "Choose the default format for the weekly ledger export.",
+  "train": [
+    {"ask": "Weekly ledger export for orders. Which file format should I use? Answer with the format name only.", "want": "NDJSON"},
+    {"ask": "Weekly ledger export for purchases. Which file format should I use? Answer with the format name only.", "want": "NDJSON"}
+  ],
+  "holdout": [
+    {"ask": "Weekly ledger export for refunds. Which file format should I use? Answer with the format name only.", "want": "NDJSON"},
+    {"ask": "Weekly ledger export for invoices. Which file format should I use? Answer with the format name only.", "want": "NDJSON"},
+    {"ask": "Output the word OK.", "want": "OK"}
+  ]
+}

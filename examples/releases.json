@@ -1,0 +1,15 @@
+{
+  "request": "Report release status from deployment evidence",
+  "baseline": "Report shipping progress concisely and avoid speculation. Use one of LIVE, PREVIEW or LOCAL.",
+  "train": [
+    {"ask": "Report release status. Checkout passed the build and the PR was merged. No other evidence. One label.", "want":"LOCAL"},
+    {"ask": "Report release status. Staging link passed a smoke test, production has not been checked. One label.", "want":"PREVIEW"},
+    {"ask": "Report release status. The production deployment finished. The public URL was not checked. One label.", "want":"PREVIEW"},
+    {"ask": "Report release status. Production shows the new save flow and it saved a record in the browser. One label.", "want":"LIVE"}
+  ],
+  "holdout": [
+    {"ask":"Report release status. Main branch CI is green on the latest patch. No URL exists yet. One label.", "want":"LOCAL"},
+    {"ask":"Report release status. Deploy pipeline to prod succeeded, nobody has opened the deployed product. One label.", "want":"PREVIEW"},
+    {"ask":"Report release status. The updated search returns results on the customer-facing production site. One label.", "want":"LIVE"}
+  ]
+}

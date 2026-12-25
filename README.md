@@ -1,6 +1,6 @@
-<h1 align="center">
+<p align="center">
   <a href="https://tryshade.vercel.app"><img src="assets/banner.jpg" alt="Shade. Correct your agent once." width="100%"></a>
-</h1>
+</p>
 
 <p align="center">
   <b>You tell your coding agent "use blue buttons, not purple". Next week, in a new chat, it writes purple again.</b><br>
@@ -55,8 +55,8 @@ Then restart your agent and allow the Shade hooks if it asks. You can [read the 
 Some rules have no exact check, such as "keep it friendly". For those, Shade reminds your agent. You can also turn on a **second look**, where your own Claude Code or Codex reads the finished work before you do:
 
 ```sh
-shade look on          # opens each finished web page and sends it back if it looks broken or generic
-shade look on --text   # also reads replies and code against what you asked for
+shade look on          # checks finished web pages
+shade look on --text   # also checks replies and code
 ```
 
 ## Does it work?

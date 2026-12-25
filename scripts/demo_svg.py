@@ -62,7 +62,8 @@ class Film:
     def show(self, start, end, rise=8):
         """Fade in at start and out at end."""
         off, on = f"opacity:0;transform:translateY({rise}px)", "opacity:1;transform:none"
-        steps = [(0, off), (start, off), (start + 0.45, on), (end, on), (min(end + 0.3, LONG), "opacity:0;transform:none")]
+        steps = [(0, on)] if start == 0 else [(0, off), (start, off), (start + 0.45, on)]
+        steps += [(end, on), (min(end + 0.3, LONG), "opacity:0;transform:none")]
         if end + 0.3 < LONG:
             steps.append((LONG, off))
         return self.frames(steps)
@@ -82,7 +83,7 @@ def draw(layout, lines, picture, sans, mono):
     end1, end2 = 8.3, 18.4
 
     # The first chat.
-    y = f.text(["Monday"], a["y"], "dim", 0.2, end1) + gap
+    y = f.text(["Monday"], a["y"], "dim", 0, end1) + gap
     y = f.text(["\u203a use blue buttons, not purple"], y, "you", 1.0, end1) + gap * 0.3
     y = f.text(["Changed. The buttons are blue now."], y, "dim", 2.1, end1) + gap
     y = f.text(wrap(ask, a["wrap"]), y, "shade", 3.2, end1) + gap
@@ -108,9 +109,9 @@ def draw(layout, lines, picture, sans, mono):
 
     # The sun has the color that the agent uses.
     none, full = "opacity:0", "opacity:1"
-    purple = f.frames([(0, none), (0.2, none), (0.9, full), (2.1, full), (2.8, none), (10.4, none), (11.0, full), (13.3, full), (13.4, none), (LONG, none)])
+    purple = f.frames([(0, full), (2.1, full), (2.8, none), (10.4, none), (11.0, full), (13.3, full), (13.4, none), (18.4, none), (LONG, full)])
     blue = f.frames([(0, none), (2.1, none), (2.8, full), (end1, full), (end1 + 0.4, none), (13.3, none), (13.4, full), (end2, full), (18.8, none), (LONG, none)])
-    label1 = f.frames([(0, none), (0.4, none), (0.9, full), (2.1, full), (2.4, none), (10.5, none), (11.0, full), (11.9, full), (12.3, none), (LONG, none)])
+    label1 = f.frames([(0, full), (2.1, full), (2.4, none), (10.5, none), (11.0, full), (11.9, full), (12.3, none), (18.6, none), (LONG, full)])
     label2 = f.frames([(0, none), (2.4, none), (2.9, full), (end1, full), (end1 + 0.3, none), (15.3, none), (15.8, full), (end2, full), (18.7, none), (LONG, none)])
     away, over = f"transform:translateX({w - cx + r + 20}px)", "transform:none"
     leave = f"transform:translateX(-{r * 2 + 40}px)" if a["fade"] is None else f"transform:translate(-90px,-{cy + r + 20}px)"

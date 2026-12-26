@@ -1,6 +1,6 @@
 # Start with Shade
 
-Your agent makes a mistake. You correct it. Shade asks once if that is a rule. After that it reminds Claude Code and Codex, and it stops the same mistake before it is saved.
+Your agent makes a mistake. You correct it. Shade notes it. If the same kind of mistake comes back, it becomes a reminder for Claude Code and Codex. After your yes, Shade also stops it before it is saved.
 
 ## Set up
 
@@ -16,17 +16,26 @@ It connects Claude Code, Codex, or both. Restart the agent and allow the Shade h
 
 ## Update
 
-Shade looks for a new version once a day. When there is one, it tells you at the end of a reply. Type `update shade` in the chat, or run `shade update` in a terminal. It keeps your rules and saves a copy of them first in `~/.shade/backups`.
+Shade updates itself. It looks for a new version once a day, installs it after your agent finishes a reply, and then shows what changed in the chat. It keeps your rules and saves a copy of them first in `~/.shade/backups`.
 
-**Do you have version 0.9 or older?** It cannot tell you about new versions. Run the install line once more. Your rules stay, and from then on Shade tells you.
+Before it changes anything, the new file must match on both the Shade website and GitHub, and it must start on your computer. If not, your old version stays.
 
-The daily look reads one small file from the Shade website. It sends nothing about you or your work. Turn it off with `shade update off`.
+- `shade update ask`: Shade asks first. You type `update shade` in the chat to say yes.
+- `shade update off`: Shade never looks.
+- `shade update on`: back to normal.
+- `shade update`: get the newest version now.
+- `shade update news`: see what changed.
+
+**Do you have version 0.10?** Type `update shade` in a chat one last time. **Version 0.9 or older?** Run the install line once more. Your rules stay, and from then on Shade updates itself.
+
+The daily look reads one small file from the Shade website. It sends nothing about you or your work.
 
 ## Use it
 
 1. See what you repeat. `shade learn` reads your past Claude Code and Codex chats in the background, after you say yes. It lists the corrections you typed again and again. Type `shade learn --keep 1 3` to turn on the ones you want.
-2. Work as usual. When you correct your agent, in any words, its reply ends with one line that asks if this is a rule.
-3. Type `keep rule` or `skip rule`, right in the chat. You can add your next task after it, such as `keep rule, now fix the footer`. An answer by itself does not use an agent turn. Type `keep rule everywhere` to use it in all your projects, or `keep rule: your own words` to change it first.
+2. Work as usual. When you correct your agent, in any words, its reply ends with one line, such as `Shade noted: "Use the brand color for buttons"`. You do not have to answer. A note that does not come back in 30 days is forgotten.
+3. The same kind of mistake in another chat makes one general rule. It only reminds. Type `no` to undo it. If your agent breaks it, Shade asks once if it may block that next time.
+   In a hurry? Type `keep rule` or `skip rule` right after a note. You can add your next task after it, such as `keep rule, now fix the footer`. An answer by itself does not use an agent turn. Type `keep rule everywhere` to use it in all your projects, or `keep rule: your own words` to change it first.
 4. `shade rules` shows every rule, how often Shade stopped the mistake, and how often you had to say it again.
 5. `shade rules add "money is always integer cents"` adds one yourself.
 6. `shade report` shows if you correct your agent less each week. It keeps counts only, never your words.

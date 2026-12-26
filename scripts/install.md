@@ -14,7 +14,7 @@ curl -fsSL https://tryshade.vercel.app/install.sh | sh
 
 You can read the script first at https://tryshade.vercel.app/install.sh. It does not use sudo. It puts the program in `~/.shade-app`, links it at `~/.local/bin/shade`, and adds its hooks to Claude Code, Codex, or both. It keeps every other setting. 
 
-Does the person already have Shade? Run `~/.shade-app/bin/shade update`. For version 0.9 or older, run the install line above again. Both ways keep every rule.
+Does the person already have Shade? Run `~/.shade-app/bin/shade update`. For version 0.9 or older, run the install line above again. Both ways keep every rule. After that, Shade updates itself once a day and shows what changed. `shade update ask` makes it ask first.
 
 ## 2. Check it
 
@@ -47,7 +47,7 @@ If they say no, go on. Never choose a rule for the person.
 ## 4. Tell the person
 
 - Restart Claude Code or Codex. If it asks about the Shade hooks, review and allow them. The agent cannot do this step.
-- Then work as usual. When you correct the agent, in any words, its reply ends with one line that asks if this is a rule. Type `keep rule` or `skip rule`.
+- Then work as usual. When you correct the agent, in any words, its reply ends with one line that shows what Shade noted. You do not have to answer. Type `keep rule` to make it a rule now, or `skip rule` to drop it.
 - `shade rules` shows every rule. `shade report` shows if you correct your agent less each week. `shade notes import CLAUDE.md` finds rules you already wrote.
 
 The full guide is at https://tryshade.vercel.app/guide.md.

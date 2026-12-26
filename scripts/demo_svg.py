@@ -30,10 +30,10 @@ PURPLE, BLUE = "#7c3aed", "#2563eb"
 def real(lines):
     """Take the words from the engine, so the picture cannot promise something Shade does not say."""
     said = [text for who, text in lines if who in ("shade", "stop")]
-    ask = said[0].split(" For all your projects")[0]
+    ask = said[0]
     kept = said[1].split(" Your agent")[0]
     stop = said[2].split("\n")[0]
-    assert ask.startswith("Shade: keep this as a rule?") and kept.startswith("Shade kept") and "stopped" in stop
+    assert ask.startswith("Shade noted:") and kept.startswith("Shade kept") and "stopped" in stop
     return ask, kept, stop
 
 

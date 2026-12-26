@@ -248,7 +248,8 @@ def handle(con, event, agent, track=False, learn_chat=False, coaching=False, liv
                 start = examples.cue(con, repo, outcomes.session(agent, event), prompt)
                 # An answer to Shade is not a new complaint.
                 listen = hear.cue(con, repo, outcomes.session(agent, event), "ok" if answer else prompt)
-                cue = "\n".join(filter(None, (cue, kept, start, listen)))
+                noted = rules.recall(con, repo, outcomes.session(agent, event), prompt)
+                cue = "\n".join(filter(None, (cue, kept, noted, start, listen)))
         else:
             cue = suggest(con, event)
         if live and answer:
@@ -312,13 +313,15 @@ def handle(con, event, agent, track=False, learn_chat=False, coaching=False, liv
             notice = learn.feedback(con, turns, event.get("stop_hook_active"))
             # The person sees the agent's own line, so Shade does not ask twice.
             asked = hear.take(con, repo, chat, turns[-1].final, turns[-1].ts)
-            if asked:
+            if asked is not None:
                 learn.note(con, turns, hear.marked(turns[-1].final)[1])
-            fresh = rules.learn(con, turns, hear.heard(con, chat))
-            fresh = "" if asked else rules.ask(con, repo, chat, fresh)
+            fresh = rules.learn(con, turns, hear.heard(con, chat), chat)
+            fresh = asked if asked is not None else rules.ask(con, repo, chat, fresh)
             note = " ".join(filter(None, (notice, fresh, update.notice(con) if turns[-1].human else "")))
     if coaching and turns and db.state_get(con, "gate_on", True):
         result = intervention(con, event, turns[-1], live)
+        if live and not note and not (result or {}).get("decision"):
+            note = rules.permit(con, repo, outcomes.session(agent, event), not hear.question(turns[-1].final))
         if result:
             said = " ".join(filter(None, (result.get("systemMessage"), note)))
             return result | ({"systemMessage": said} if said else {})

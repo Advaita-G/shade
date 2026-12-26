@@ -9,7 +9,7 @@ RULE = "Change only the part the user named"
 
 
 def line(text=RULE):
-    return hear.ASK.replace("RULE", text)
+    return hear.NOTED.replace("RULE", text)
 
 
 class HearTest(LiveFixture):
@@ -20,7 +20,9 @@ class HearTest(LiveFixture):
 
     def says(self, prompt, final):
         """One message and the agent's reply to it."""
-        cue = self.ask_host(prompt)
+        return self.ask_host(prompt), self.ends(prompt, final)
+
+    def ends(self, prompt, final):
         self.log.write_text(
             "\n".join(
                 json.dumps(d)
@@ -31,11 +33,11 @@ class HearTest(LiveFixture):
                 )
             )
         )
-        return cue, self.invoke("Stop", last_assistant_message=final)
+        return self.invoke("Stop", last_assistant_message=final)
 
     def test_off_until_connected_and_silent_on_the_first_message(self):
         self.assertNotIn("end your reply", self.ask_host("Build a page"))
-        self.assertIn(hear.ASK, self.ask_host("WHY DO U KEEP REBUILDING IT"))
+        self.assertIn(hear.NOTED, self.ask_host("WHY DO U KEEP REBUILDING IT"))
         later = self.ask_host("still wrong bro")
         self.assertIn("Shade line", later)
         self.assertLess(len(later), 120)
@@ -75,13 +77,115 @@ class HearTest(LiveFixture):
         self.says("you rebuilt it again", "Fixed.\n" + hear.BROKE.replace("RULE", RULE))
         self.assertEqual(rules.load(self.con, self.root)[0]["again"], 1)
 
-    def test_two_open_questions_then_quiet(self):
+    def new_chat(self):
+        """The same person starts another chat."""
+        self.chats = getattr(self, "chats", 0) + 1
+        self.sid = self.event["session_id"] = f"chat-{self.chats}"
+        self.chat = outcomes.session("claude", self.event)
         self.says("Build a page", "Done.")
-        self.says("bad colors", line("Pick colors from the logo file"))
-        self.says("text too small", line("Keep body text readable on phones"))
-        self.assertEqual(self.ask_host("why is it so slow"), "")
-        self.invoke("UserPromptSubmit", prompt="keep rule")
-        self.assertIn("Shade line", self.ask_host("why is it so slow"))
+
+    def joined(self, text="Never rebuild parts the user did not name", extra=""):
+        """Two chats, two corrections of the same kind."""
+        self.says("Build a page", "Done.")
+        self.says("WHY DO U KEEP REBUILDING IT", line())
+        note = rules.load(self.con, self.root)[0]["id"]
+        self.new_chat()
+        final = "Fixed the footer only." + extra + "\n\n" + hear.SAME.replace("GENERAL RULE", text).replace("ID", note)
+        return self.says("you changed the header again", final)
+
+    def test_a_first_correction_is_silent_and_never_asks(self):
+        self.says("Build a page", "Done.")
+        for said, rule in (("bad colors", "Pick colors from the logo file"), ("text too small", "Keep body text readable"),
+                           ("why so slow", "Finish small jobs in one step")):
+            cue, out = self.says(said, line(rule))
+            self.assertIn("Shade", cue)
+            self.assertNotIn("systemMessage", out)
+        self.assertEqual(rules.active(self.con, self.root), [])
+
+    def test_the_same_kind_of_mistake_in_another_chat_makes_one_general_rule(self):
+        cue, out = self.joined()
+        self.assertIn(RULE, cue)  # the agent can compare
+        self.assertIn('"Never rebuild parts the user did not name"', out["systemMessage"])
+        self.assertNotIn("?", out["systemMessage"])
+        rule, = rules.active(self.con, self.root)
+        self.assertEqual((rule["soft"], rule["examples"], rule["count"]), (True, [RULE], 2))
+        self.new_chat()
+        sent = rules.remind(self.con, self.root, "later", "Add a header")
+        self.assertIn("corrected these more than once", sent)
+        self.assertIn("Said before: " + RULE, sent)
+        self.assertNotIn("The user confirmed", sent)
+
+    def test_the_line_is_read_the_way_agents_write_it(self):
+        # Real replies from a model left out the word "rule".
+        for text in ('Shade rule f7b273+4fb328: "Fix it"', 'Shade f7b273+4fb328: "Fix it"', '**Shade rule f7b273, 4fb328: "Fix it."**'):
+            self.assertEqual(hear.same_as("Done.\n\n" + text), ["f7b273", "4fb328"], text)
+            self.assertEqual(hear.marked(text), (False, "Fix it"))
+        self.assertEqual(hear.same_as('Shade noted: "Fix f7b273"'), [])
+
+    def test_the_same_chat_never_makes_a_rule(self):
+        self.says("Build a page", "Done.")
+        self.says("wrong", line())
+        note = rules.load(self.con, self.root)[0]["id"]
+        for _ in range(3):
+            self.says("wrong again", line())
+        self.says("again", hear.SAME.replace("GENERAL RULE", "Never touch what the user did not name").replace("ID", note))
+        self.assertEqual(rules.active(self.con, self.root), [])
+
+    def test_no_takes_the_rule_back_and_keeps_the_notes(self):
+        self.joined()
+        self.assertEqual(self.invoke("UserPromptSubmit", prompt="no")["decision"], "block")
+        self.assertEqual(rules.active(self.con, self.root), [])
+        self.assertIn(RULE, [r["text"] for r in rules.notes_for(self.con, self.root)])
+
+    def test_a_bare_no_is_for_the_agent_when_the_agent_asked(self):
+        _, out = self.joined(extra=" Shall I change the footer too?")
+        self.assertIn('type "skip rule"', out["systemMessage"])
+        self.assertNotIn("decision", self.invoke("UserPromptSubmit", prompt="no"))
+        self.assertEqual(len(rules.active(self.con, self.root)), 1)
+
+    def test_a_bare_no_later_is_for_the_agent(self):
+        self.joined()
+        self.ask_host("Add a footer")
+        self.assertNotIn("decision", self.invoke("UserPromptSubmit", prompt="no"))
+        self.assertEqual(len(rules.active(self.con, self.root)), 1)
+
+    def test_a_mistake_in_two_projects_makes_a_rule_for_all(self):
+        self.says("Build a page", "Done.")
+        self.says("wrong", line())
+        note = rules.load(self.con, self.root)[0]["id"]
+        self.root = self.event["cwd"] = str(self.other)
+        self.new_chat()
+        _, out = self.says("wrong", hear.SAME.replace("GENERAL RULE", "Never touch what the user did not name").replace("ID", note))
+        self.assertIn("all your projects", out["systemMessage"])
+        self.assertEqual(len(rules.load(self.con, rules.EVERYWHERE)), 1)
+
+    def test_a_reminder_never_blocks_until_the_person_says_yes(self):
+        self.joined("Use npm, not pnpm")
+        self.new_chat()
+        self.ask_host("Add a package")
+        run = dict(tool_name="Bash", tool_input=dict(command="pnpm add left-pad"))
+        self.assertFalse(self.invoke("PreToolUse", **run))
+        out = self.ends("Add a package", "Added the package.")
+        self.assertNotIn("decision", out)
+        self.assertIn("Block it next time?", out["systemMessage"])
+        self.assertEqual(self.invoke("UserPromptSubmit", prompt="yes")["decision"], "block")
+        self.ask_host("Add another package")
+        self.assertEqual(self.invoke("PreToolUse", **run)["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_an_old_note_is_forgotten(self):
+        self.says("Build a page", "Done.")
+        self.says("wrong", line())
+        rows = rules.load(self.con, self.root)
+        rows[0]["last"] = "2026-01-01T00:00:00+00:00"
+        rules.save(self.con, self.root, rows)
+        self.assertEqual(rules.notes_for(self.con, self.root), [])
+
+    def test_a_note_reminds_only_when_it_fits(self):
+        self.says("Build a page", "Done.")
+        self.says("bad colors", line("Pick page colors from the logo file"))
+        self.new_chat()
+        self.assertNotIn("logo file", rules.recall(self.con, self.root, self.chat, "fix the login bug"))
+        self.assertIn("logo file", rules.recall(self.con, self.root, self.chat, "choose the page colors"))
 
     def test_keep_rule_never_answers_an_older_question(self):
         self.says("Build a page", "Done.")
@@ -91,13 +195,13 @@ class HearTest(LiveFixture):
             self.assertEqual(self.invoke("UserPromptSubmit", prompt="keep rule").get("decision"), None)
         self.assertEqual(rules.active(self.con, self.root), [])
 
-    def test_a_third_question_does_not_confirm_the_second(self):
+    def test_keep_rule_answers_the_line_the_person_just_saw(self):
         self.says("Build a page", "Done.")
         self.says("bad colors", line("Pick colors from the logo file"))
         self.says("text too small", line("Keep body text readable on phones"))
         self.says("why so slow", line("Finish small jobs in one step"))
         self.invoke("UserPromptSubmit", prompt="keep rule")
-        self.assertEqual(rules.active(self.con, self.root), [])
+        self.assertEqual([r["text"] for r in rules.active(self.con, self.root)], ["Finish small jobs in one step"])
 
     def test_the_opposite_rule_is_another_rule(self):
         self.says("Set up the project", "Done.")

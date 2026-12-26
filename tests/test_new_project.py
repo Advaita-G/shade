@@ -6,7 +6,7 @@ from tests.test_live import LiveFixture
 
 
 class NewProjectTest(LiveFixture):
-    def test_shade_still_asks_in_a_project_with_no_commit(self):
+    def test_shade_still_hears_in_a_project_with_no_commit(self):
         subprocess.run(["git", "init", "-q", self.root], check=True)
         file = Path(self.root) / "save.ts"
         file.write_text('const color = "blue";\n')
@@ -42,4 +42,4 @@ class NewProjectTest(LiveFixture):
 
         event = dict(self.event, hook_event_name="Stop", last_assistant_message="The button is blue.")
         asked = integration.handle(self.con, event, "claude", track=True, live=True) or {}
-        self.assertIn("keep rule", asked.get("systemMessage", ""))
+        self.assertIn("Shade noted", asked.get("systemMessage", ""))

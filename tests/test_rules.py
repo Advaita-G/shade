@@ -102,7 +102,7 @@ class RulesTest(LiveFixture):
     def test_skip_rule_is_a_no_and_works_in_codex(self):
         fresh = self.fix("money is always integer cents")
         note = rules.ask(self.con, self.root, outcomes.session("codex", self.event), fresh)
-        self.assertIn("skip rule", note)
+        self.assertIn("Shade noted", note)
         said = self.invoke("UserPromptSubmit", "codex", prompt="skip rule.")
         self.assertEqual(said["decision"], "block")
         self.assertEqual(rules.load(self.con, self.root)[0]["status"], "off")
@@ -140,7 +140,7 @@ class RulesTest(LiveFixture):
         self.assertIn("use the logger, not console.log", asked["systemMessage"])
         self.assertNotIn("decision", asked)
         rules.load(self.con, self.root)[0]
-        self.assertIn('Type "keep rule"', asked["systemMessage"])
+        self.assertNotIn("?", asked["systemMessage"])
         self.assertEqual(self.ask_host("keep the tests passing"), "")
         self.assertEqual(rules.load(self.con, self.root)[0]["status"], "new")
         other = self.invoke("UserPromptSubmit", prompt="keep rule", session_id="someone-else")

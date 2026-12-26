@@ -768,8 +768,8 @@ def main(argv=None):
     sub.add_parser("off")
     f = sub.add_parser("forget")
     f.add_argument("repo")
-    u = sub.add_parser("update", help="Install the newest Shade. off stops the daily look for a new one")
-    u.add_argument("action", nargs="?", choices=("on", "off"))
+    u = sub.add_parser("update", help="Install the newest Shade now. on: it updates itself. ask: it asks first. off: it never looks. news: what changed")
+    u.add_argument("action", nargs="?", choices=("on", "ask", "off", "news"))
     args = p.parse_args(argv)
     if args.cmd == "connect":
         from shade.connect import command

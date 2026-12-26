@@ -41,12 +41,22 @@ After you say yes, Shade searches both agents’ histories locally for correctio
 "WHY IS THE BUTTON PURPLE" has no clear pattern. So the agent in your chat, which reads the message anyway, ends its reply with one line:
 
 ```
-Shade: keep this as a rule? "Use the brand color for buttons" Type "keep rule" or "skip rule".
+Shade noted: "Use the brand color for buttons"
 ```
 
-On 120 real messages from one person, Claude Sonnet marked 56 of 60 corrections with these words and asked wrongly on 5 of 60 other messages. Version 0.4.3 noticed none of the 60. An AI labeled which messages were corrections, so treat this as a guide.
+On 120 real messages from one person, Claude Sonnet marked 56 of 60 corrections and was wrong on 5 of 60 other messages. That test used the older line, which asked a question. Version 0.4.3 noticed none of the 60. An AI labeled which messages were corrections, so treat this as a guide.
 
-There is no extra model, tool call or permission prompt. After two questions without an answer it stays quiet for the rest of the chat. `shade rules hear off` turns it off.
+There is no extra model, tool call or permission prompt. `shade rules hear off` turns it off.
+
+### From a note to a rule
+
+1. A first correction is a note. Shade shows it to the agent later only if it shares at least two words with your message. It is gone after 30 days.
+2. In each chat the agent sees up to 60 newest notes, from all projects that are not excluded. When a correction is the same kind of mistake, it writes one rule that covers both. The old words stay with the rule as examples.
+3. Two corrections in the same chat never make a rule, because they are often one stuck task.
+4. Notes from two projects make a rule for all projects.
+5. A rule made this way reminds and never blocks. When the agent breaks it and Shade can check it, Shade asks once for a yes.
+
+A bare `yes` or `no` counts only right after Shade spoke, and only when the agent asked nothing itself. The list of notes costs up to about 1,700 tokens, once in a chat.
 
 ## What it costs
 

@@ -2,7 +2,7 @@
 
 import json
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from difflib import SequenceMatcher
 from pathlib import Path
 from types import SimpleNamespace
@@ -78,6 +78,8 @@ FIRST = 6000  # the first message of a chat carries more
 GAP = 6  # messages before the same rule is sent again
 AGAIN = 25  # messages before all rules are sent again
 EVERYWHERE = "*"
+KEEP_DAYS = 30  # a note that never comes back is forgotten
+EXAMPLES = 5
 UNSAFE_CODE = re.compile(
     r"https?://|ignore (?:all|previous)|system prompt|password|secret|token|api[_-]?key", re.I
 )
@@ -86,6 +88,8 @@ ANSWER = re.compile(
     r"(?:[ ,]+(?:bro|pls|please|thanks|thx|ty))*(?:[.! ]*|:\s*(.{3,160}))",
     re.I,
 )
+# A bare yes or no counts only right after Shade spoke, when the agent asked nothing.
+BARE = re.compile(r"(?:(yes|yeah|yep|ya|y|sure|ok|okay)|(no|nah|nope|n))(?:[ ,]+(?:bro|pls|please|thanks))*[.! ]*", re.I)
 # An answer and the next task in one message. Only the exact words count here.
 FIRST_ANSWER = re.compile(r"\s*((?:keep|skip) rule(?: everywhere)?)\s*(?:[.,;!\n]+|\s(?=(?:and|then|now|also)\b))\s*(\S[\s\S]*)", re.I)
 
@@ -153,6 +157,97 @@ def active(con, repo):
         for r in load(con, EVERYWHERE)
         if r["status"] == "on" and not any(same(r["text"], mine["text"]) for mine in rows)
     ]
+
+
+def notes_for(con, repo, session=""):
+    """Corrections heard once, from every project, newest first. Notes from this chat are left out."""
+    chat = digest(session)[:8] if session else None
+    oldest = (datetime.now(timezone.utc) - timedelta(days=KEEP_DAYS)).isoformat()
+    found = [
+        r
+        for where in homes(con, repo)
+        if where == EVERYWHERE or not db.excluded(con, where)
+        for r in load(con, where)
+        if r["status"] == "new" and r["last"] >= oldest and chat not in r.get("chats", [])
+    ]
+    return sorted(found, key=lambda r: r["last"], reverse=True)
+
+
+def grow(rule, session):
+    """A note that comes back in another chat becomes a rule that only reminds. True when that happens now."""
+    chat = digest(session)[:8]
+    # Notes from before this version have no chat, but they always came from an earlier one.
+    earlier = rule.get("chats") or (["before"] if rule["count"] > 1 else [])
+    rule["chats"] = list(dict.fromkeys([*earlier, chat]))[-9:]
+    if rule["status"] != "new" or len(rule["chats"]) < 2:
+        return False
+    rule.update(status="on", soft=True)
+    return True
+
+
+def join(con, repo, session, text, ids):
+    """Make one general rule from notes about the same kind of mistake."""
+    parts = {
+        r["id"]: (where, r)
+        for where in homes(con, repo)
+        if where == EVERYWHERE or not db.excluded(con, where)
+        for r in load(con, where)
+        if r["id"] in ids and r["status"] == "new"
+    }
+    here = [r for w in (repo, EVERYWHERE) for r in load(con, w) if r["status"] in ("on", "off")]
+    if not parts or any(same(r["text"], text) for r in here):
+        return None
+    old = [r for _, r in parts.values()]
+    places = {where for where, _ in parts.values()} | {place(repo)}
+    where = repo if len(places) == 1 else EVERYWHERE
+    rule = make(where, text, _stamp(), "new", named(text))
+    rule.update(
+        count=sum(r["count"] for r in old) + 1,
+        first=min(r["first"] for r in old),
+        chats=list(dict.fromkeys(c for r in old for c in (r.get("chats") or ["before"])))[-8:],
+        examples=list(dict.fromkeys(t for r in old for t in [*r.get("examples", []), r["text"]] if t != text))[-EXAMPLES:],
+    )
+    grow(rule, session)
+    for home_ in {w for w, _ in parts.values()}:
+        rows = load(con, home_)
+        for r in rows:
+            if r["id"] in parts and r["id"] != rule["id"]:
+                r.update(status="merged", into=rule["id"])
+        save(con, home_, rows)
+    save(con, where, [r for r in load(con, where) if r["id"] != rule["id"]] + [rule])
+    return rule
+
+
+def tell(con, repo, session, rule, plain):
+    """One line when a rule starts. It can only remind, so it needs no answer."""
+    db.state_put(con, "rules-ask:" + session, {"repo": scope(repo), "id": rule["id"], "plain": plain})
+    if rule["status"] != "on":
+        return ""
+    where = " for all your projects" if home(con, repo, rule["id"]) == EVERYWHERE else ""
+    undo = "no" if plain else "skip rule"
+    return f'Shade: you corrected this more than once, so it is now a reminder{where}: "{rule["text"]}". To undo, type "{undo}".'
+
+
+def recall(con, repo, session, request):
+    """Send a note only when it fits this message, and only in a later chat."""
+    query = words(request)
+    slot = "rules-noted:" + (session or "")
+    sent = db.state_get(con, slot, {}).get("ids", []) if session else []
+    here = {r["id"] for w in (repo, EVERYWHERE) for r in load(con, w)}
+    fits = [
+        (len(words(r["text"]) & query), r)
+        for r in notes_for(con, repo, session)
+        if r["id"] in here and r["id"] not in sent
+    ]
+    fits = sorted((f for f in fits if f[0] >= 2), key=lambda f: -f[0])[:3]
+    if not fits:
+        return ""
+    if session:
+        db.state_put(con, slot, {"repo": place(repo), "ids": (sent + [r["id"] for _, r in fits])[-200:]})
+    return (
+        "Shade: The user said these once, in earlier work. They did not confirm them. Use one only if it clearly fits:\n"
+        + "\n".join("- " + r["text"] for _, r in fits)
+    )
 
 
 def homes(con, repo):
@@ -236,7 +331,7 @@ def make(repo, text, when, status="new", avoid=()) -> dict:
     )
 
 
-def learn(con, turns, heard=()):
+def learn(con, turns, heard=(), chat=""):
     """Record possible rules. Returns the new ones, which stay unused until approved.
 
     heard: times of messages that the agent already marked.
@@ -260,7 +355,7 @@ def learn(con, turns, heard=()):
         rows = shared if where == EVERYWHERE else load(con, where)
         if any(event in r["seen"] for r in rows):
             continue
-        rule = next((r for r in rows if same(r["text"], text)), None)
+        rule = next((r for r in rows if r["status"] != "merged" and same(r["text"], text)), None)
         if rule:
             rule["count"] += 1
             rule["again"] += rule["status"] == "on"
@@ -268,9 +363,12 @@ def learn(con, turns, heard=()):
             if rule["status"] == "maybe":
                 rule["status"] = "new"
                 fresh.append(rule)
+            elif grow(rule, chat or reply.session):
+                fresh.append(rule)
         else:
             avoid = [w for w in named(text) if seen_in(prior, w)]
             rule = make(reply.cwd, text, reply.ts, "new" if clear(text) else "maybe", avoid)
+            grow(rule, chat or reply.session)
             rows.append(rule)
             if rule["status"] == "new":
                 fresh.append(rule)
@@ -311,7 +409,15 @@ def nearest(check, path, bad, text):
 
 def decide(con, repo, rule_id, status, everywhere=False):
     repo = home(con, repo, rule_id)
-    rule = change(con, repo, rule_id, status=status)
+    # A clear yes from the person is the only way to a rule that can block.
+    rule = change(con, repo, rule_id, status=status, soft=False)
+    if status == "off":
+        for where in homes(con, repo):
+            rows = load(con, where)
+            if parts := [r for r in rows if r.get("into") == rule_id and r["status"] == "merged"]:
+                for r in parts:
+                    r.update(status="new", into=None)
+                save(con, where, rows)
     if everywhere and status == "on" and all(r["id"] != rule_id for r in load(con, EVERYWHERE)):
         save(con, repo, [r for r in load(con, repo) if r["id"] != rule_id])
         others = [r for r in load(con, EVERYWHERE) if not same(r["text"], rule["text"])]
@@ -358,10 +464,12 @@ def remind(con, repo, session, request, *, restart=False):
         line = "- " + rule["text"]
         if rule.get("fix"):
             line += f"\n  Your last mistake: {rule['fix']['bad']}\n  The fix: {rule['fix']['good']}"
+        if rule.get("examples"):
+            line += "\n  Said before: " + "; ".join(rule["examples"][-2:])
         line += notes.linked(con, rule["text"])
         if lines and used + len(line) > budget:
             continue
-        lines.append(line)
+        lines.append((bool(rule.get("soft")), line))
         at = {**at, tag[rule["id"]]: count}
         used += len(line)
     if session:
@@ -373,9 +481,14 @@ def remind(con, repo, session, request, *, restart=False):
         db.state_put(con, "rules-live:" + session, {"repo": place(repo), "skip": skip, "denied": [], "caught": {}})
     if not lines:
         return ""
-    return (
-        "Shade: The user confirmed these rules for this project. Follow them unless this request says otherwise.\n"
-        + "\n".join(lines)
+    sure, often = ([line for soft, line in lines if soft is kind] for kind in (False, True))
+    return "\n".join(
+        head + "\n" + "\n".join(part)
+        for head, part in (
+            ("Shade: The user confirmed these rules for this project. Follow them unless this request says otherwise.", sure),
+            ("Shade: The user corrected these more than once. Follow them unless this request says otherwise.", often),
+        )
+        if part
     )
 
 
@@ -462,6 +575,26 @@ def _found(rule, check, changes, commands):
     return None
 
 
+def _want(con, session, state, rule):
+    """A reminder was not enough. Ask once if Shade may block it, and change nothing now."""
+    if session and not rule.get("offered"):
+        state["want"] = rule["id"]
+        db.state_put(con, "rules-live:" + session, state)
+
+
+def permit(con, repo, session, plain):
+    """The one question Shade asks: may this rule stop an edit."""
+    state = live(con, session)
+    rule = next((r for r in active(con, repo) if r["id"] == state.get("want") and r.get("soft")), None)
+    if not rule:
+        return ""
+    db.state_put(con, "rules-live:" + session, {k: v for k, v in state.items() if k != "want"})
+    change(con, repo, rule["id"], offered=_stamp())
+    db.state_put(con, "rules-ask:" + session, {"repo": scope(repo), "id": rule["id"], "plain": plain, "block": True})
+    yes = "yes" if plain else "keep rule"
+    return f'Shade: the agent just broke this reminder: "{rule["text"]}". Block it next time? Type "{yes}".'
+
+
 def _stamp():
     return datetime.now(timezone.utc).isoformat()
 
@@ -498,6 +631,9 @@ def before_tool(con, repo, cwd, session, agent, edits, command):
             if not place_and_line:
                 continue
             path, bad = place_and_line
+            if rule.get("soft"):
+                _want(con, session, state, rule)
+                break
             mark = digest("\0".join((rule["id"], check.name, path, bad)))[:12]
             # Three refusals per rule is the limit, so an agent can never get stuck.
             if sum(d.startswith(rule["id"]) for d in state["denied"]) >= 3:
@@ -541,6 +677,9 @@ def review(con, repo, turn, session=""):
             if not where:
                 continue
             path, bad = where
+            if rule.get("soft"):
+                _want(con, session, state, rule)
+                break
             mark = digest("\0".join((rule["id"], check.name, path, bad)))[:12]
             if mark in state["denied"]:
                 # A refused command stays in the log. Only a second one really ran.
@@ -601,15 +740,14 @@ def settle(con, repo, session, turn):
 def ask(con, repo, session, fresh):
     from shade import hear
 
-    if not fresh or not hear.may_ask(con, session):
+    if not fresh or (fresh[-1]["status"] != "on" and not hear.may_ask(con, session)):
         return ""
     rule = fresh[-1]
     if session:
+        if rule["status"] == "on":
+            return tell(con, repo, session, rule, False)
         hear.asked(con, repo, session, rule)
-        return (
-            f'Shade: keep this as a rule? "{rule["text"]}". Type "keep rule" or "skip rule". '
-            'For all your projects, type "keep rule everywhere".'
-        )
+        return f'Shade noted: "{rule["text"]}".'
     return (
         f'Shade noticed a rule: "{rule["text"]}". '
         f"Keep it: shade rules keep {rule['id']}   Ignore it: shade rules drop {rule['id']}"
@@ -624,6 +762,13 @@ def reply(con, repo, session, message):
     asked = db.state_get(con, slot) if session else None
     if not asked or asked["repo"] != scope(repo):
         return ""
+    bare = BARE.fullmatch(message.strip())
+    if bare and asked.get("plain") and not asked.get("old") and (bare[2] or asked.get("block")):
+        message = "skip rule" if bare[2] else "keep rule"
+        if bare[2] and asked.get("block"):
+            con.execute("delete from state where key=?", (slot,))
+            con.commit()
+            return "Shade will not block it. It stays a reminder."
     said = ANSWER.fullmatch(message.strip())
     # "keep it" may be meant for the agent, so it counts only right after the question.
     if not said or (asked.get("old") and not re.search(r"\brule\b", said[0].split(":")[0], re.I)):
@@ -719,7 +864,7 @@ def show(con, repo):
     if not any(r["status"] != "off" for r in mine + shared):
         print("No rules in this project yet. Correct your agent as usual, or run shade rules add TEXT.")
     for title, rows, status in (
-        ("Waiting for your yes", mine + shared, "new"),
+        ("Noted once", mine + shared, "new"),
         ("Heard once, maybe a rule", mine, "maybe"),
         ("On in this project", mine, "on"),
         ("On everywhere", shared, "on"),
@@ -731,7 +876,7 @@ def show(con, repo):
             extra = ""
             if status == "on":
                 extra = f", stopped {r.get('caught', 0)}x, said again {r['again']}x"
-                extra += ", checked" if tests(r) else ", second look" if look.covers(con, r) else ", reminder only"
+                extra += ", reminds only" if r.get("soft") else ", checked" if tests(r) else ", second look" if look.covers(con, r) else ", reminder only"
             print(f"  {r['id']}  {r['text']}  (said {r['count']}x{extra})")
     if any(r["status"] == "new" for r in mine + shared):
-        print("Keep one with shade rules keep ID, or all with shade rules keep all.")
+        print("A note only reminds. It becomes a rule when it comes back in another chat. Keep one now with shade rules keep ID, or all with shade rules keep all.")

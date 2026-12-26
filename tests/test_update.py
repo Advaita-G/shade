@@ -11,7 +11,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-from shade import cli, db, integration, update
+from shade import cli, db, integration, news, update
 
 WHEEL = "shade_review-9.1.0-py3-none-any.whl"
 
@@ -47,6 +47,8 @@ class UpdateTest(unittest.TestCase):
         (self.site / WHEEL).write_bytes(body)
         data = dict(version=version, wheel=WHEEL, sha256=hashlib.sha256(b"a wheel").hexdigest(), **other)
         (self.site / "version.json").write_text(json.dumps(data))
+        (self.site / "github").mkdir(exist_ok=True)
+        (self.site / "github" / "version.json").write_text(json.dumps(data))
 
     def event(self, kind, **more):
         return dict(session_id="s", cwd=str(self.root), hook_event_name=kind, **more)
@@ -125,20 +127,57 @@ class UpdateTest(unittest.TestCase):
 
     def test_install_backs_up_the_rules_first_and_reports_in_the_next_chat(self):
         db.state_put(self.con, "mine", "kept")
-        with patch.object(update, "put_in", return_value="9.1.0") as put_in, patch.object(update, "reconnect", return_value=[]):
+        with patch.object(update, "put_in", return_value="9.1.0") as put_in, patch.object(update, "reconnect", return_value=[]), \
+                patch.object(update, "starts", return_value="9.1.0"):
             update.install(self.con)
         self.assertEqual(put_in.call_args[0][0].name, WHEEL)
         saved = db.connect(self.root / "backups" / "before-update.db")
         self.addCleanup(saved.close)
         self.assertEqual(db.state_get(saved, "mine"), "kept")
         with patch.object(update, "VERSION", "9.1.0"):
-            self.assertIn("Shade is now 9.1.0", update.notice(self.con))
+            told = update.notice(self.con)
+            self.assertIn("Shade is now 9.1.0", told)
+            self.assertIn("What is new:\n- ", told)
             self.assertEqual(update.notice(self.con), "")
 
     def test_a_failed_background_update_is_not_silent(self):
         self.publish(body=b"something else")
         update.background(self.path, "install")
         self.assertIn("did not update", update.notice(self.con))
+
+    def test_it_updates_itself_after_the_turn_unless_told_to_ask(self):
+        for action, runs in (("on", 1), ("ask", 0), ("off", 0)):
+            update.look(self.con)
+            with self.subTest(action), patch.object(update, "packaged", return_value=True), \
+                    patch.object(update.subprocess, "Popen") as start:
+                self.shade("update", action)
+                db.state_put(self.con, update.TOLD, None)
+                told = update.notice(self.con)
+                self.assertEqual(start.call_count, runs)
+                self.assertEqual("is ready" in told, not runs)
+                self.assertEqual(update.notice(self.con), "")
+
+    def test_the_website_alone_cannot_install_anything(self):
+        (self.site / "github" / "version.json").write_text(json.dumps(dict(version="9.1.0", wheel=WHEEL, sha256="0" * 64)))
+        with patch.object(update, "put_in") as put_in, self.assertRaisesRegex(ValueError, "GitHub"):
+            update.install(self.con)
+        put_in.assert_not_called()
+
+    def test_a_version_that_does_not_start_replaces_nothing(self):
+        with patch.object(update, "put_in") as put_in, self.assertRaisesRegex(ValueError, "does not start"):
+            update.install(self.con)  # the test wheel is not a real one
+        put_in.assert_not_called()
+
+    def test_the_news_has_this_version_first_and_covers_skipped_ones(self):
+        self.assertEqual(news.NEWS[0][0], update.VERSION)
+        self.assertEqual(news.since(), list(news.NEWS[0][1]))
+        self.assertGreater(len(news.since("0.9.0")), len(news.since("0.10.0")))
+        self.assertIn(news.NEWS[0][1][0], self.shade("update", "news"))
+
+    def test_the_old_version_leaves_the_news_for_the_new_one(self):
+        db.state_put(self.con, update.RESULT, dict(version="9.1.0", restart=[], old="0.11.0"))
+        self.assertEqual(update.notice(self.con), "")
+        self.assertTrue(db.state_get(self.con, update.RESULT))
 
     def test_a_source_folder_is_not_overwritten(self):
         with self.assertRaisesRegex(ValueError, "git pull"):

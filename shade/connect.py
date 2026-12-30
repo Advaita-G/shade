@@ -117,6 +117,20 @@ def update(args):
         with closing(db.connect(args.db)) as con:
             if db.state_get(con, "hear_on") is None:
                 db.state_put(con, "hear_on", True)
+    from shade import playbooks
+
+    if args.install or args.remove:
+        with closing(db.connect(args.db)) as con:
+            db.state_put(con, "play:off:" + agent, bool(args.remove))
+            playbooks.install(con)
+    if args.install:
+        from shade import app
+
+        try:
+            made = app.icon()
+        except OSError:
+            made = None
+        print("To see Shade, " + (f"open {made}, or " if made else "") + 'type "open shade" in a chat.')
     if present:
         name = "Claude Code" if agent == "claude" else "Codex"
         print(f"It works in every project. Restart {name}. If it asks about the Shade hooks, allow them.")
@@ -124,8 +138,51 @@ def update(args):
         print(f"{name} ends a reply with one line when you corrected it. Turn that off: shade rules hear off")
 
 
+def other(args):
+    """The agents that only read a rules file."""
+    from shade import others, playbooks
+
+    name = others.AGENTS[args.agent][0]
+    with closing(db.connect(args.db)) as con:
+        if args.install or args.remove:
+            others.link(con, args.agent, args.install)
+            playbooks.install(con)
+        on = args.agent in others.connected(con)
+    print(f"{name}: " + (f"connected. It gets your rules in each new chat, from {others.file(args.agent)}." if on else "not connected."))
+
+
+def everything(args):
+    """Every agent on this computer, with one command. One that fails does not stop the rest."""
+    from shade import desk, others, playbooks
+
+    failed = []
+    with closing(db.connect(args.db)) as con:
+        if args.install:
+            failed = desk.link_all(con, {})["failed"]
+        elif args.remove:
+            for h in desk.state(con)["hosts"]:
+                if h["on"] or h["part"]:
+                    try:
+                        desk.link(con, dict(agent=h["id"], on=False))
+                    except desk.Refused as error:
+                        failed.append(str(error))
+            playbooks.install(con)
+        rows = [h for h in desk.state(con)["hosts"] if h["here"]]
+        pasted = others.mine(con)
+    for h in rows:
+        print(f"{h['name']}: {'connected' if h['on'] else 'not connected'}.")
+    if args.install and not failed:
+        print("Restart your agents. If one asks about the Shade hooks, allow them.")
+    if pasted and args.remove:
+        failed.append("Remove the Shade line you pasted in: " + ", ".join(pasted))
+    if failed:
+        sys.exit("\n".join(failed))
+
+
 def command(args):
+    from shade import others
+
     try:
-        update(args)
+        (everything if args.agent == "all" else other if args.agent in others.AGENTS else update)(args)
     except (OSError, ValueError, subprocess.TimeoutExpired, RecursionError) as error:
         sys.exit(str(error))

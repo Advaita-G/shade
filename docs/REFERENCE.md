@@ -19,6 +19,25 @@ Shade also works with Obsidian. Run `shade notes link VAULT` and your rules beco
 
 Shade checks rules with a clear pattern: colors, words, file types of code such as `any` and default exports, protected files, file length, commands and missing tests. Run `shade rules` to see which rules get exact checks, a second look or reminders.
 
+## How playbooks work
+
+1. **Read.** Shade reads the messages you typed in past Claude Code and Codex chats, at most 4,000, newest chats first. It skips folders you told it to forget, and hides the secrets it knows how to spot.
+2. **Sort.** Your own agent names up to 12 kinds of work that you ask for often.
+3. **Collect.** For each kind, a local word search finds up to 60 messages, and the message after each match, because that is often the correction. This step uses no model.
+4. **Write.** Your agent writes at most 12 points for each kind. Shade drops a point if no real message shows it, or if it holds a link or a secret.
+5. **Hand over.** When a message fits a playbook, Shade adds the points to that message, once in each chat, about 500 tokens. The match is a word match on your computer. Shade also writes each playbook as a skill. We do not rely on that alone: in our test Codex had more than 200 skills and listed none of them.
+
+### How we tested playbooks
+
+The study read one person's 2,462 messages from before 24 December 2026. Then one model did 7 jobs twice: a cold email, a follow-up, a reel script, page text, CSS, onboarding questions and a study card. One version had the playbook and one had nothing. Two blind judges, also models, compared them.
+
+- Judge 1 used separate notes about this person, not the playbook. It preferred the playbook version in 6 of 7 jobs. It counted 24 mistakes with the playbook and 26 without, so the gain by this count is small.
+- Judge 2 used the points in the playbook. Of 26 points that fit, the version without it broke 12, and the version with it broke 1.
+
+This is a small test with one person. The model was given the playbook directly. In a separate check of 24 short requests, the word match was right 22 times. It missed one page repair and offered a study guide for one question about an exam time.
+
+We also tried things that failed. A reader that guesses, after the work, what the person will reject named the real problem in 4 of 20 cases and complained about 17 of 20 good ones. One general profile of the person, tried on 4 jobs, left 16 mistakes against 18 without it. We did not ship either.
+
 ## Start from work you already like
 
 ```

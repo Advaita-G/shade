@@ -9,13 +9,14 @@ import re
 from shade import db, report, rules
 
 NOTED = 'Shade noted: "RULE"'
-SAME = 'Shade rule ID: "GENERAL RULE"'
+SAME = 'Shade noticed this again: "GENERAL RULE" (like "EARLIER NOTE")'
 BROKE = 'Shade: this broke your rule "RULE".'
 ID = r"[0-9a-f]{6}"
 LINE = re.compile(
-    r"^[\s>*_`-]*Shade:? (noted:?|keep this as a rule\?|this broke your rule|(?:rule )?(" + ID + r"(?:\s*[+,&]\s*" + ID + r")*):?) "
+    r"^[\s>*_`-]*Shade:? (noted:?|noticed this again:?|keep this as a rule\?|this broke your rule|(?:rule )?(" + ID + r"(?:\s*[+,&]\s*" + ID + r")*):?) "
     r"[\"\u201c](.{3,200}?)[\"\u201d](?=[\s.*_`]|$)", re.I
 )
+QUOTED = re.compile(r"[\"\u201c]([^\"\u201c\u201d]{3,200})[\"\u201d]")
 LISTED = 60  # notes the agent can compare with, newest first
 # Nothing to learn from these, so they cost nothing.
 PLAIN = re.compile(
@@ -47,7 +48,7 @@ def cue(con, repo, session, prompt):
     })
     if not wait:
         return ""
-    notes = "\n".join(f"{r['id']}: {r['text']}" for r in fresh)
+    notes = "\n".join("- " + r["text"] for r in fresh)
     if state["told"]:
         text = "Shade: if this message corrects your earlier work, end your reply with the Shade line."
         return text + ("\nNew notes:\n" + notes if notes else "")
@@ -65,7 +66,8 @@ def cue(con, repo, session, prompt):
         text += (
             "\nIf it is the same kind of mistake as one or more earlier notes below, the line is instead:\n"
             + SAME
-            + "\nID is the note's ID. Join several with +. GENERAL RULE is one step more general, would have prevented all "
+            + "\nEARLIER NOTE is the exact words of that note. For several, put each in its own quote marks with a comma between. "
+            "GENERAL RULE is one step more general, would have prevented all "
             "of them, and still says exactly what to do. The same topic alone is not the same mistake. A rule that fits "
             "every task, such as do good work, is not allowed."
         )
@@ -101,10 +103,22 @@ def marked(final):
         return found[1].lower().startswith("this broke"), " ".join(found[3].split()).rstrip(" .!")
 
 
-def same_as(final):
-    """The earlier notes the agent joined with this correction."""
+def same_as(final, notes=()):
+    """The earlier notes the agent joined with this correction. Chats from before 0.12.1 still name them by ID."""
     found = _line(final)
-    return re.findall(ID, found[2].lower()) if found and found[2] else []
+    if not found:
+        return []
+    if found[2]:
+        return re.findall(ID, found[2].lower())
+    if not found[1].lower().startswith("noticed"):
+        return []
+    line = next(x for x in reversed(final.splitlines()) if LINE.match(x))
+    ids = []
+    for said in QUOTED.findall(line[found.end():]):
+        said = " ".join(said.split()).rstrip(" .!")
+        exact = [n for n in notes if n["text"].rstrip(" .!").lower() == said.lower()]
+        ids += [n["id"] for n in (exact or [n for n in notes if rules.same(n["text"], said)])[:1]]
+    return list(dict.fromkeys(ids))
 
 
 def question(final):
@@ -129,7 +143,7 @@ def take(con, repo, session, final, ts=""):
     broke, text = found
     if not 3 <= len(text) <= 160 or not rules.safe(text):
         return None
-    if joined := rules.join(con, repo, session, text, same_as(final)):
+    if joined := rules.join(con, repo, session, text, same_as(final, rules.notes_for(con, repo, session))):
         return rules.tell(con, repo, session, joined, not question(final))
     where = next(
         (w for w in (repo, rules.EVERYWHERE)

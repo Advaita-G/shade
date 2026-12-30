@@ -125,6 +125,13 @@ class UpdateTest(unittest.TestCase):
                 update.install(self.con)
         put_in.assert_not_called()
 
+    def test_an_older_or_equal_version_is_never_installed(self):
+        for version in ("0.1.0", update.VERSION):
+            with patch.object(update, "newest", return_value=dict(version=version)), patch.object(update, "confirm") as confirm:
+                with self.assertRaises(ValueError):
+                    update.install(self.con)
+                confirm.assert_not_called()
+
     def test_install_backs_up_the_rules_first_and_reports_in_the_next_chat(self):
         db.state_put(self.con, "mine", "kept")
         with patch.object(update, "put_in", return_value="9.1.0") as put_in, patch.object(update, "reconnect", return_value=[]), \
@@ -171,7 +178,8 @@ class UpdateTest(unittest.TestCase):
     def test_the_news_has_this_version_first_and_covers_skipped_ones(self):
         self.assertEqual(news.NEWS[0][0], update.VERSION)
         self.assertEqual(news.since(), list(news.NEWS[0][1]))
-        self.assertGreater(len(news.since("0.9.0")), len(news.since("0.10.0")))
+        self.assertGreater(len(news.since("0.11.0")), len(news.since()))
+        self.assertLessEqual(len(news.since("0.1.0")), 6)
         self.assertIn(news.NEWS[0][1][0], self.shade("update", "news"))
 
     def test_the_old_version_leaves_the_news_for_the_new_one(self):

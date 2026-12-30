@@ -88,12 +88,25 @@ def command(args):
             print(f"{name}: working. Last used {ago(seen['when'])}. Each check takes about {speed} ms.")
         else:
             print(f"{name}: ready, but no chat has used it yet. Restart {name}, allow the Shade hooks and send one message.")
+    from shade import others
+
+    for h in others.hosts(con):
+        if h["on"]:
+            bad += bool(h["problem"])
+            print(f"{h['name']}: " + (h["problem"] or ("gets your rules from the line you pasted." if h.get("paste") else "connected. It gets your rules in each new chat.")))
     if db.excluded(con, Path.cwd()):
         bad += 1
         print("You told Shade to leave this folder alone. To use it here: shade include .")
     rows = rules.active(con, ".")
     checked = sum(bool(rules.tests(r)) for r in rows)
     print(f"Rules on here: {len(rows)}. Shade can check {checked} of them by itself.")
+    from shade import playbooks
+
+    books = [b for b in playbooks.books(con) if b["on"]]
+    if books:
+        print(f"Playbooks on: {len(books)}. To read them: shade playbooks")
+    else:
+        print("No playbooks yet. To make them from your past chats: shade study")
     agent = look.selected(con)
     if db.state_get(con, "look_on", False) and not agent:
         bad += 1

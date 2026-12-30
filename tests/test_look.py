@@ -301,6 +301,38 @@ class LookTest(LiveFixture):
         self.assertEqual(result["decision"], "block")
         self.assertIn("The second half is missing.", result["reason"])
 
+    def test_work_that_another_check_sent_back_is_read_again_and_stopped_once(self):
+        with patch("shade.look.review", return_value=[]) as review:
+            integration.intervention(self.con, self.event, self.turn(), live=True)
+            review.return_value = ["1. The second half is missing."]
+            retry = dict(self.event, stop_hook_active=True)
+            result = integration.intervention(self.con, retry, self.turn(), live=True)
+            self.assertEqual(result["decision"], "block")
+            self.assertEqual(review.call_count, 2)
+            # Its own repair is never stopped a second time.
+            for _ in range(2):
+                self.assertFalse(integration.intervention(self.con, retry, self.turn(), live=True))
+            self.assertEqual(review.call_count, 2)
+
+    def test_work_that_moved_to_another_folder_is_still_read(self):
+        rows = [row for row in claude_log() if isinstance(row, dict)]
+        for row in rows:
+            row.update(sessionId=self.sid, cwd=self.root)
+            if isinstance(row["message"]["content"], str):
+                row.update(turnOrigin="human", promptSource="typed")
+        self.write(rows)
+        (self.other / ".git").mkdir()
+        with patch("shade.look.review", return_value=["1. The second half is missing."]) as review:
+            stop = dict(cwd=str(self.other), last_assistant_message="I did the first half only.")
+            self.assertEqual(self.invoke_at(**stop)["decision"], "block")
+            self.assertEqual(review.call_args.args[1], self.root)
+            db.state_put(self.con, db.exclusion(self.root), True)
+            self.assertFalse(self.invoke_at(**stop))
+            self.assertEqual(review.call_count, 1)
+
+    def invoke_at(self, **fields):
+        return integration.handle(self.con, dict(self.event, hook_event_name="Stop", **fields), "claude", live=True) or {}
+
     def test_a_plan_is_not_finished_work(self):
         with patch("shade.look.review", return_value=["x"]) as review:
             for mode, count in (("plan", 0), ("default", 1)):

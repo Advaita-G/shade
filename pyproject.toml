@@ -22,3 +22,6 @@ version = {attr = "shade.__version__"}
 
 [tool.setuptools.packages.find]
 include = ["shade*"]
+
+[tool.setuptools.package-data]
+shade = ["web/*"]

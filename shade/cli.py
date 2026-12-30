@@ -450,6 +450,24 @@ def cmd_lookback(args):
     lookback.command(args)
 
 
+def cmd_study(args):
+    from shade import playbooks
+
+    playbooks.study(args)
+
+
+def cmd_app(args):
+    from shade import app
+
+    app.command(args)
+
+
+def cmd_playbooks(args):
+    from shade import playbooks
+
+    playbooks.command(args)
+
+
 def cmd_report(args):
     from shade import report
 
@@ -460,6 +478,12 @@ def cmd_look(args):
     from shade import look
 
     look.command(args)
+
+
+def cmd_words(args):
+    from shade import integration
+
+    integration.words(args)
 
 
 def cmd_doctor(args):
@@ -477,6 +501,9 @@ def cmd_gate(args):
 def cmd_toggle(args, on):
     con = args.connection
     db.state_put(con, "gate_on", on)
+    from shade import others
+
+    others.sync(con)
     print("Gate on" if on else "Gate off")
 
 
@@ -553,12 +580,13 @@ def cmd_status(args):
 
 
 def cmd_forget(args):
-    from shade import learn
+    from shade import learn, playbooks
 
     con = args.connection
     root = os.path.realpath(args.repo)
     db.state_put(con, db.exclusion(root), True)
     learn.forget_path(con, root)
+    playbooks.forget_path(con, root)
 
     def inside(path):
         return Path(path).resolve().is_relative_to(Path(root))
@@ -640,13 +668,18 @@ def main(argv=None):
 
     import argparse
 
+    if not args and sys.stdout.isatty():
+        argv.append("app")  # A person typed only "shade".
     p = argparse.ArgumentParser(prog="shade")
     p.add_argument("--db", default=None)
     p.add_argument("--version", action="version", version="Shade " + update.VERSION)
     sub = p.add_subparsers(dest="cmd", required=True)
     pilot.arguments(sub)
-    connect = sub.add_parser("connect", help="Check account hooks or explicitly install or remove them")
-    connect.add_argument("agent", choices=pilot.HOSTS)
+    connect = sub.add_parser("connect", help="Connect or disconnect an agent")
+    from shade.others import AGENTS
+
+    connect.add_argument("agent", choices=[*pilot.HOSTS, *AGENTS, "all"], metavar="agent",
+                         help="claude, codex, " + ", ".join(AGENTS) + ", or all")
     change = connect.add_mutually_exclusive_group()
     change.add_argument(
         "--install", action="store_true", help="Enable account-wide local hints and one host retry"
@@ -692,12 +725,27 @@ def main(argv=None):
     action.add_argument("--stop", action="store_true", help="Pause background learning")
     action.add_argument("--forget", action="store_true", help="Delete the profile")
     action.add_argument("--offer", action="store_true", help=argparse.SUPPRESS)
+    deep = sub.add_parser("study", help="Read your past chats once and write a playbook for each kind of work")
+    deep.add_argument("--with", dest="reader", choices=["codex", "claude"])
+    deep.add_argument("--days", type=int, help="Only read back this many days")
+    choice = deep.add_mutually_exclusive_group()
+    choice.add_argument("--yes", action="store_true", help="Start without the question")
+    choice.add_argument("--stop", action="store_true", help="Stop a study that is running")
+    choice.add_argument("--forget", action="store_true", help="Delete all playbooks")
+    screen = sub.add_parser("app", help="Open the Shade app")
+    screen.add_argument("--link", action="store_true", help="Print the private address and open nothing")
+    screen.add_argument("--icon", action="store_true", help="Make the Shade icon again")
+    book = sub.add_parser("playbooks", help="Read, change or test what Shade learned about each kind of work")
+    book.add_argument("action", nargs="?", choices=["list", "show", "on", "off", "drop", "prove"], default="list")
+    book.add_argument("value", nargs="*")
     sub.add_parser("report", help="See if you correct your agent less over time")
     second = sub.add_parser("look", help="Compare finished work with your rules using Claude Code or Codex")
     second.add_argument("--with", dest="reader", choices=["codex", "claude"])
     second.add_argument("action", nargs="?", choices=["on", "all", "off", "show"], default="show",
                         help="all also checks chats that a script started")
     second.add_argument("--text", action="store_true", help="Also check replies and code against the whole chat")
+    said = sub.add_parser("words", help="Choose if your rules are added to each chat as text")
+    said.add_argument("action", nargs="?", choices=["on", "off"])
     sub.add_parser("doctor", help="See if Shade is working in Claude Code and Codex")
     linked = sub.add_parser("notes", help="Keep the rules in an Obsidian vault or any folder")
     linked.add_argument("action", nargs="?", choices=["show", "link", "import", "off"], default="show")
@@ -818,8 +866,12 @@ def dispatch(args):
         "notes": notes.command,
         "examples": examples.command,
         "lookback": cmd_lookback,
+        "study": cmd_study,
+        "app": cmd_app,
+        "playbooks": cmd_playbooks,
         "doctor": cmd_doctor,
         "report": cmd_report,
+        "words": cmd_words,
         "look": cmd_look,
         "label": cmd_label,
         "score": cmd_score,

@@ -7,7 +7,7 @@ import sys
 from contextlib import closing
 from pathlib import Path
 
-from shade import db, edits, examples, hear, look, notes, outcomes, pilot, preferences, report, rules, screen, update
+from shade import db, edits, examples, hear, look, notes, outcomes, pilot, playbooks, preferences, report, rules, screen, update
 from shade.collect import TAIL, live_turn
 from shade.records import SENSITIVE_PATH
 
@@ -91,17 +91,22 @@ def intervention(con, event, last, live=False):
     )
     prior = db.state_get(con, key)
     # A repeated original Stop must never overwrite the result of its repair.
-    if bool(event.get("stop_hook_active")) != bool(prior):
+    if prior and not event.get("stop_hook_active"):
         return
-    active, issues = inspect(con, repo, last, live)
+    # Another check sent the work back. The new version is the one the person gets, so only the second look reads it.
+    again = bool(event.get("stop_hook_active")) and not prior
+    if again and not live:
+        return
+    active, issues = (None, []) if again else inspect(con, repo, last, live)
     told = []
-    if live:
+    if live and not again:
         chat = outcomes.session(last.agent, event)
         found, told = rules.review(con, repo, last, chat)
         issues.extend(found)
         rules.settle(con, repo, chat, last)
         if last.human:
             issues.extend(screen.dead(last))
+    if live:
         if (not issues and not prior and (last.human or db.state_get(con, "look_on") == "all")
                 and event.get("permission_mode") != "plan"):
             # Slow, so it runs only when the exact checks found nothing. A plan is not finished work.
@@ -114,7 +119,7 @@ def intervention(con, event, last, live=False):
             )
             if not claimed.rowcount:
                 return
-    if live:
+    if live and not again:
         outcomes.record(con, last.agent, event, last, repo, bool(issues), active)
     if prior:
         status = "still flagged" if issues else "no flag"
@@ -172,6 +177,18 @@ def before_tool(con, event, agent, repo):
         }
 
 
+WORDS = "words_on"
+
+
+def words(args):
+    """Rules as text in every chat cost room. Off keeps the learning, the exact checks and the second look."""
+    if args.action:
+        db.state_put(args.connection, WORDS, args.action == "on")
+    on = db.state_get(args.connection, WORDS, True)
+    print("Shade adds your rules to each chat as text." if on else
+          "Shade adds no rule text to chats. It still learns, checks edits and takes a second look.")
+
+
 def refresh(con, event, agent, repo):
     """A shortened chat and a helper agent both start without the rules."""
     kind, chat = event["hook_event_name"], outcomes.session(agent, event)
@@ -179,12 +196,13 @@ def refresh(con, event, agent, repo):
         if event.get("source") != "compact":
             return
         hear.restart(con, chat)
+        playbooks.restart(con, chat)
         text = rules.remind(con, repo, chat, "", restart=True)
     elif event.get("agent_type") in ("Explore", "Plan"):
         return  # These only read.
     else:
         text = rules.remind(con, repo, "", "")
-    if text:
+    if text and db.state_get(con, WORDS, True):
         return {"hookSpecificOutput": {"hookEventName": kind, "additionalContext": text}}
 
 
@@ -223,6 +241,11 @@ def handle(con, event, agent, track=False, learn_chat=False, coaching=False, liv
                 or prompt.startswith(("<", "Stop hook feedback", "Shade:", "# AGENTS.md"))
             ):
                 return
+            if len(prompt) < 30 and prompt.lower().startswith("open "):
+                from shade import app  # Slow to load, so only when someone may want it.
+
+                if told := app.reply(con, prompt):
+                    return {"decision": "block", "reason": told}
             if told := update.reply(con, prompt):
                 return {"decision": "block", "reason": told}
             update.daily(con)
@@ -249,7 +272,10 @@ def handle(con, event, agent, track=False, learn_chat=False, coaching=False, liv
                 # An answer to Shade is not a new complaint.
                 listen = hear.cue(con, repo, outcomes.session(agent, event), "ok" if answer else prompt)
                 noted = rules.recall(con, repo, outcomes.session(agent, event), prompt)
-                cue = "\n".join(filter(None, (cue, kept, noted, start, listen)))
+                book = playbooks.cue(con, outcomes.session(agent, event), prompt)
+                cue = "\n".join(filter(None, (cue, kept, book, noted, start, listen)))
+                if not db.state_get(con, WORDS, True):
+                    cue = ""
         else:
             cue = suggest(con, event)
         if live and answer:
@@ -279,12 +305,17 @@ def handle(con, event, agent, track=False, learn_chat=False, coaching=False, liv
         turns = parse_session(event["transcript_path"])
     repo = ""
     if live:
+        if turns and turns[-1].cwd and preferences.scope(turns[-1].cwd) != preferences.scope(cwd):
+            # The agent moved to another folder during the work. The request belongs to the folder where it started.
+            cwd = turns[-1].cwd
+            if not Path(cwd).is_absolute() or db.excluded(con, cwd) or SENSITIVE_PATH.search(cwd):
+                return
+            event = dict(event, cwd=cwd)
         if (
             not turns
             or not (turns[-1].human or turns[-1].automated)
             or turns[-1].session != event.get("session_id")
             or not turns[-1].cwd
-            or preferences.scope(turns[-1].cwd) != preferences.scope(cwd)
         ):
             return
         turns = turns[-3:]
@@ -317,7 +348,7 @@ def handle(con, event, agent, track=False, learn_chat=False, coaching=False, liv
                 learn.note(con, turns, hear.marked(turns[-1].final)[1])
             fresh = rules.learn(con, turns, hear.heard(con, chat), chat)
             fresh = asked if asked is not None else rules.ask(con, repo, chat, fresh)
-            note = " ".join(filter(None, (notice, fresh, update.notice(con) if turns[-1].human else "")))
+            note = " ".join(filter(None, (notice, fresh, update.notice(con) or playbooks.notice(con) if turns[-1].human else "")))
     if coaching and turns and db.state_get(con, "gate_on", True):
         result = intervention(con, event, turns[-1], live)
         if live and not note and not (result or {}).get("decision"):

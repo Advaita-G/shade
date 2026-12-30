@@ -88,9 +88,9 @@ class HearTest(LiveFixture):
         """Two chats, two corrections of the same kind."""
         self.says("Build a page", "Done.")
         self.says("WHY DO U KEEP REBUILDING IT", line())
-        note = rules.load(self.con, self.root)[0]["id"]
+        note = rules.load(self.con, self.root)[0]["text"]
         self.new_chat()
-        final = "Fixed the footer only." + extra + "\n\n" + hear.SAME.replace("GENERAL RULE", text).replace("ID", note)
+        final = "Fixed the footer only." + extra + "\n\n" + hear.SAME.replace("GENERAL RULE", text).replace("EARLIER NOTE", note)
         return self.says("you changed the header again", final)
 
     def test_a_first_correction_is_silent_and_never_asks(self):
@@ -122,13 +122,34 @@ class HearTest(LiveFixture):
             self.assertEqual(hear.marked(text), (False, "Fix it"))
         self.assertEqual(hear.same_as('Shade noted: "Fix f7b273"'), [])
 
+    def test_the_person_never_sees_an_id(self):
+        cue, out = self.joined()
+        for r in rules.load(self.con, self.root):
+            for text in (cue, out["systemMessage"]):
+                self.assertNotIn(r["id"], text)
+        self.assertNotRegex(cue + hear.SAME, r"\bIDs?\b")
+        self.assertIn("- " + RULE, cue)
+
+    def test_the_earlier_notes_are_found_by_their_words(self):
+        notes = [dict(id="f7b273", text=RULE), dict(id="4fb328", text="Use brown buttons, not purple")]
+        start = 'Shade noticed this again: "Fix it"'
+        for tail, ids in (
+            (f' (like "{RULE}")', ["f7b273"]),
+            (f' (like "{RULE.lower()}.", "Use brown buttons, not purple")', ["f7b273", "4fb328"]),
+            (f" (like \u201c{RULE}\u201d)", ["f7b273"]),
+            (' (like "Something Shade never noted")', []),
+            ("", []),
+        ):
+            self.assertEqual(hear.same_as("Done.\n\n" + start + tail, notes), ids, tail)
+            self.assertEqual(hear.marked(start + tail), (False, "Fix it"))
+
     def test_the_same_chat_never_makes_a_rule(self):
         self.says("Build a page", "Done.")
         self.says("wrong", line())
-        note = rules.load(self.con, self.root)[0]["id"]
+        note = rules.load(self.con, self.root)[0]["text"]
         for _ in range(3):
             self.says("wrong again", line())
-        self.says("again", hear.SAME.replace("GENERAL RULE", "Never touch what the user did not name").replace("ID", note))
+        self.says("again", hear.SAME.replace("GENERAL RULE", "Never touch what the user did not name").replace("EARLIER NOTE", note))
         self.assertEqual(rules.active(self.con, self.root), [])
 
     def test_no_takes_the_rule_back_and_keeps_the_notes(self):
@@ -152,10 +173,10 @@ class HearTest(LiveFixture):
     def test_a_mistake_in_two_projects_makes_a_rule_for_all(self):
         self.says("Build a page", "Done.")
         self.says("wrong", line())
-        note = rules.load(self.con, self.root)[0]["id"]
+        note = rules.load(self.con, self.root)[0]["text"]
         self.root = self.event["cwd"] = str(self.other)
         self.new_chat()
-        _, out = self.says("wrong", hear.SAME.replace("GENERAL RULE", "Never touch what the user did not name").replace("ID", note))
+        _, out = self.says("wrong", hear.SAME.replace("GENERAL RULE", "Never touch what the user did not name").replace("EARLIER NOTE", note))
         self.assertIn("all your projects", out["systemMessage"])
         self.assertEqual(len(rules.load(self.con, rules.EVERYWHERE)), 1)
 

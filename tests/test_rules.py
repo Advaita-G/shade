@@ -3,6 +3,8 @@
 import json
 from datetime import timedelta
 from pathlib import Path
+from unittest.mock import patch
+from uuid import uuid4
 
 from shade import cli, outcomes, rules
 from shade.model import Edit, Turn
@@ -98,6 +100,43 @@ class RulesTest(LiveFixture):
         turn = Turn("n", 0, "", self.root, "claude", "Add it", [Edit("mail.js", "", "console.log(x)")])
         (self.path / "mail.js").write_text("logger.info(x)\n")
         self.assertEqual(rules.broken(self.con, self.root, turn), [])
+
+    def test_sensitive_edits_are_checked_by_path_only(self):
+        rules.save(self.con, self.root, [
+            rules.make(self.root, text, self.t.isoformat(), "on", rules.named(text))
+            for text in ("never edit .env", "use fetch instead of axios")
+        ])
+
+        old, new = uuid4().hex, uuid4().hex
+
+        def change(path):
+            data = dict(file_path=path, old_string=old, new_string="axios " + new)
+            return self.invoke("PreToolUse", tool_name="Edit", tool_input=data)
+
+        with patch.dict("os.environ", SHADE_HOME=self.root):
+            self.assertFalse(change(".env.example"))
+            response = change(".env.local")
+            self.con.commit()
+        self.assertEqual(response["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertIn(".env.local", str(response))
+        self.assertNotIn("axios", str(response))
+        for marker in (old, new):
+            self.assertFalse(marker in str(response))
+            for path in self.path.rglob("*"):
+                if path.is_file():
+                    self.assertFalse(marker.encode() in path.read_bytes(), path)
+
+    def test_an_email_rule_does_not_stop_a_code_file(self):
+        def stopped(name, text):
+            return rules.before_tool(self.con, self.root, self.root, "s", "claude", [Edit(name, "", text)], "")
+
+        rules.save(self.con, self.root, [rules.make(self.root, text, self.t.isoformat(), "on") for text in (
+            "In outreach emails, do not use semicolons or slogan lines that sound like AI",
+            "In outreach emails, do not use em dashes",
+        )])
+        for name in ("a.py", "a.mjs", "a.ts"):
+            self.assertEqual(stopped(name, 'x = "a \u2014 b";\n'), "", name)
+        self.assertIn("em dash", stopped("mail.md", "Hi \u2014 there\n"))
 
     def test_skip_rule_is_a_no_and_works_in_codex(self):
         fresh = self.fix("money is always integer cents")

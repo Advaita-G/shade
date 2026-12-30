@@ -1,8 +1,11 @@
 #!/bin/sh
-# Installs Shade for the person who runs it. No sudo. It touches four places:
+# Installs Shade for the person who runs it. No sudo. It touches five places:
 #   ~/.shade-app           the program, in its own Python environment
 #   ~/.local/bin/shade     a link to it
+#   ~/Applications/Shade.app (Mac) or a menu entry (Linux)   an icon that opens it
 #   ~/.claude/settings.json and ~/.codex/hooks.json   three Shade hooks each
+# The downloaded Mac app runs this same file with SHADE_WHEEL set to the wheel inside it. The person then connects
+# the agents with clicks.
 # Run it again to update. Remove it with the steps in install.md.
 set -eu
 
@@ -48,7 +51,11 @@ main() {
 
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' EXIT
-  curl -fsSL "$BASE/$WHEEL" -o "$tmp/$WHEEL" || stop "The download failed. Try again."
+  if [ -n "${SHADE_WHEEL:-}" ]; then
+    cp "$SHADE_WHEEL" "$tmp/$WHEEL" || stop "The download is not complete. Download Shade again."
+  else
+    curl -fsSL "$BASE/$WHEEL" -o "$tmp/$WHEEL" || stop "The download failed. Try again."
+  fi
 
   old=""
   [ -x "$APP/bin/python" ] && old=$("$APP/bin/python" -I -c 'import importlib.metadata as m; print(m.version("shade-review"))' 2>/dev/null || true)
@@ -82,21 +89,26 @@ sys.exit(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest() != sys.argv[
   else
     say "Installed Shade @VERSION@."
   fi
+  [ -z "${SHADE_WHEEL:-}" ] || return 0
   CONNECTED=""
   connect claude "$HOME/.claude" "Claude Code"
   connect codex "$HOME/.codex" "Codex"
   if [ -z "$CONNECTED" ]; then
-    say "No agent is connected yet. Run: $APP/bin/shade connect claude --install (or codex)"
-    exit 1
+    say "No agent is connected yet. Open the Shade app to connect the agents you use."
   fi
   case ":$PATH:" in
     *":$BIN:"*) ;;
     *) say "To type shade in a terminal, add $BIN to your PATH, or use $APP/bin/shade." ;;
   esac
   say ""
-  say "Now restart your agent. If it asks about the Shade hooks, allow them."
-  say "Then correct it as you always do, such as: use blue buttons, not purple"
-  "$APP/bin/shade" learn --offer
+  [ -z "$CONNECTED" ] || say "Now restart your agent. If it asks about the Shade hooks, allow them."
+  say "Shade reads no old chats until you click Read my chats in the app."
+  # Open the app only for a person at a terminal, never from a script or an agent.
+  if [ -t 1 ]; then
+    "$APP/bin/shade" app || true
+  else
+    say "To see Shade, click its icon or type in a terminal: shade"
+  fi
 }
 
 main "$@"

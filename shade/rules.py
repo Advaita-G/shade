@@ -147,6 +147,10 @@ def save(con, repo, rows):
 
     db.state_put(con, key(place(repo)), {"repo": place(repo), "rules": rows[-LIMIT:]})
     notes.push(con, place(repo))
+    if repo == EVERYWHERE:
+        from shade import others
+
+        others.sync(con)
 
 
 def active(con, repo):
@@ -527,10 +531,12 @@ def coming(cwd, agent, edits):
     """The change as it would be after this tool call."""
     rows = []
     for edit in edits:
-        old, new = _plain(edit, agent)
         full, path = _relative(cwd, edit.path)
         if SENSITIVE_PATH.search(str(full)):
+            # A path rule can protect a sensitive file without reading or keeping its contents.
+            rows.append(SimpleNamespace(path=path, old="", new="", exists=full.exists(), before=0, after=0))
             continue
+        old, new = _plain(edit, agent)
         disk = _read(full)
         before = len(disk.splitlines())
         whole = not old and agent == "claude"
@@ -724,7 +730,7 @@ def settle(con, repo, session, turn):
         if not item:
             continue
         check = next((c for c in tests(rule) if c.name == item["name"] and c.kind == "line"), None)
-        if not check:
+        if not check or SENSITIVE_PATH.search(item["path"]):
             continue
         text = _read(Path(scope(turn.cwd)) / item["path"])
         if item["bad"] in {line.strip() for line in text.splitlines()}:

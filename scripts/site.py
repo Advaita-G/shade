@@ -14,6 +14,21 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from kit import ROOT, build_wheel  # noqa: E402
 
 
+def demo(out):
+    """The real app page with made-up data, so a visitor can click it on the website."""
+    web = ROOT / "shade" / "web"
+    out.mkdir(exist_ok=True)
+    for name in ("app.js", "geist.woff2", "geist-LICENSE.txt", "icon.png"):
+        shutil.copyfile(web / name, out / name)
+    shutil.copyfile(ROOT / "scripts" / "demo.js", out / "demo.js")
+    page = (web / "index.html").read_text()
+    for name in ("icon.png", "geist.woff2", "app.js"):
+        if page.count("/" + name) != 1:
+            raise SystemExit(f"The app page does not use /{name} once.")
+        page = page.replace("/" + name, name)
+    (out / "index.html").write_text(page.replace('<script src="app.js">', '<script src="demo.js"></script><script src="app.js">'))
+
+
 def main():
     out = Path(sys.argv[1]).expanduser().resolve(strict=True)
     with tempfile.TemporaryDirectory() as folder:
@@ -30,6 +45,7 @@ def main():
     (out / "version.json").write_text(json.dumps(data) + "\n")
     shutil.copyfile(ROOT / "scripts" / "install.md", out / "install.md")
     shutil.copyfile(ROOT / "docs" / "START.md", out / "guide.md")
+    demo(out / "demo")
     print(wheel.name)
 
 

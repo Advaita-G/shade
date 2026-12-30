@@ -119,6 +119,8 @@ def reconnect(path):
 
 def install(con):
     data = newest()
+    if not newer(data["version"]):
+        raise ValueError("The website has no newer version, so nothing changed.")
     confirm(data)
     path = Path(con.execute("pragma database_list").fetchone()[2])
     with tempfile.TemporaryDirectory() as folder:

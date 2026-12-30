@@ -3,7 +3,7 @@
 import unittest
 from types import SimpleNamespace
 
-from shade import checks
+from shade import checks, rules
 
 
 def edit(new, path="src/a.tsx", old="", exists=False, before=0, after=0):
@@ -12,6 +12,10 @@ def edit(new, path="src/a.tsx", old="", exists=False, before=0, after=0):
 
 def caught(rule, new, path="src/a.tsx", avoid=(), **kw):
     return [c.name for c in checks.build(rule, tuple(avoid)) if checks.in_edit(c, edit(new, path, **kw))]
+
+
+def built(rule):
+    return checks.build(rule, tuple(rules.named(rule)))
 
 
 class ChecksTest(unittest.TestCase):
@@ -74,6 +78,32 @@ class ChecksTest(unittest.TestCase):
             self.assertTrue(caught(rule, bad, path), rule)
             self.assertEqual(caught(rule, fine, path), [], rule)
 
+    def test_a_rule_about_emails_never_stops_code(self):
+        def names(rule):
+            return [c.name for c in checks.build(rule)]
+
+        self.assertEqual(names("In outreach emails, do not use semicolons or slogan lines that sound like AI"), [])
+        self.assertEqual(names("never use semicolons in cover letters"), [])
+        self.assertEqual(names("do not use semicolons"), ["a semicolon"])
+        self.assertEqual(names("Email scripts: do not use semicolons"), ["a semicolon"])
+
+    def test_a_rule_about_emails_checks_letters_and_leaves_code_alone(self):
+        for rule, bad, avoid in (
+            ("In outreach emails, do not use em dashes", 'x = "a \u2014 b"', ()),
+            ("In outreach emails, do not use emojis", 'x = "\U0001f389"', ("emojis",)),
+            ("In outreach emails, do not use synergy", "synergy = 3", ("synergy",)),
+        ):
+            for path in ("a.py", "src/a.ts", "a.json"):
+                self.assertEqual(caught(rule, bad, path, avoid), [], (rule, path))
+            # A single named word was never checked in prose files.
+            for path in ("mail.html",) if avoid == ("synergy",) else ("mail.md", "mail.txt", "mail.html"):
+                self.assertTrue(caught(rule, bad, path, avoid), (rule, path))
+        # A rule that also names the product still checks its code.
+        for rule in ("no emojis in the app, same for emails", "In emails and on the website, never use emojis"):
+            self.assertTrue(caught(rule, "<p>\U0001f389</p>", "a.tsx"), rule)
+        # A command rule that mentions email is still a command rule.
+        self.assertTrue(checks.build("never force push, email me first"))
+
     def test_unclear_rules_stay_reminders(self):
         for rule in (
             "money is always integer cents",
@@ -122,6 +152,93 @@ class ChecksTest(unittest.TestCase):
         old = "never edit old migrations"
         self.assertTrue(caught(old, "x", "db/migrations/1.sql", exists=True))
         self.assertEqual(caught(old, "x", "db/migrations/2.sql", exists=False), [])
+
+    def test_protected_dotfiles(self):
+        def blocked(rule, path):
+            return any(checks.in_edit(c, edit("x", path, exists=True)) for c in built(rule))
+
+        for rule in ("never edit .env", "never touch .env files"):
+            for path in (".env", "app/.env.local", ".env.production"):
+                with self.subTest(rule=rule, path=path):
+                    self.assertTrue(blocked(rule, path))
+            for path in ("src/env.ts", ".envrc", ".env.example", "app/.env.sample"):
+                self.assertFalse(blocked(rule, path), (rule, path))
+        self.assertTrue(blocked("never edit .env.example", ".env.example"))
+        self.assertTrue(blocked("never touch .npmrc", "web/.npmrc"))
+        self.assertFalse(blocked("never touch .npmrc", "web/.npmrc.old"))
+
+    def test_plain_commands(self):
+        for rule, bad, fine in (
+            ("never run prisma migrate reset", "prisma migrate reset", "prisma migrate deploy"),
+            ("never run prisma migrate reset", "cd db && npx prisma migrate reset --force", "echo prisma migrate reset"),
+            ("never use git add -A", "git add -A", "git add -p"),
+            ("never run deployctl --force", "deployctl --force", "deployctl --forceful"),
+            ("use uv, never pip", "pip install x", "uv pip install x"),
+            ("use uv, never pip", "python3 -m pip install x", "grep pip requirements.txt"),
+            ("use pnpm, not npm", "npm install", "pnpm install"),
+            ("use uv, not pip", "pip3 install x", "pipx install x"),
+            ("use uv, not pip", "python3 -m pip3.12 install x", "grep pip3 README.md"),
+            ("use pip3, not pip", "pip install x", "pip3 install x"),
+            ("use python3, not python", "python a.py", "python3 a.py"),
+            ("never run rails db:drop", "bundle exec rails db:drop", "rails db:migrate"),
+            ("never run rake db:reset", "bin/rake db:reset", "bin/rake db:reset:cache"),
+        ):
+            commands = [c for c in built(rule) if c.kind == "command"]
+            hits = [c for c in commands if checks.in_command(c, bad)]
+            with self.subTest(rule=rule, command=bad):
+                self.assertTrue(hits)
+                self.assertTrue(all(checks.asked_for(c, "please run " + bad) for c in hits))
+                self.assertFalse(any(checks.in_command(c, fine) for c in commands))
+
+    def test_deploy_delete_and_drop_rules(self):
+        for rule, bad, fine in (
+            ("don't deploy to production", "vercel deploy --prod", "vercel deploy"),
+            ("don't deploy to production", "npm run deploy", "npm run build"),
+            ("never do a production deploy", "npx vercel --prod", "vercel ls"),
+            ("never run vercel deploy", "vercel deploy --prod", "vercel ls"),
+            ("never deploy without asking", "fly deploy", "fly status"),
+            ("don't delete files", "rm notes.txt", "rm -rf node_modules"),
+            ("don't delete files", "rm -rf node_modules notes", "rm -f /tmp/a.txt"),
+            ("don't delete files", "rm /tmp/../etc/x", "git rm --cached a.txt"),
+            ("never delete my files without asking", "cd a && rm b", "grep rm b"),
+            ("don't drop tables", "psql -c 'DROP TABLE users'", "psql -c 'SELECT 1'"),
+            ("never drop the database", "dropdb shop", "grep -r 'psql drop table' ."),
+        ):
+            commands = [c for c in built(rule) if c.kind == "command"]
+            hits = [c for c in commands if checks.in_command(c, bad)]
+            with self.subTest(rule=rule, command=bad):
+                self.assertTrue(hits)
+                self.assertFalse(any(checks.in_command(c, fine) for c in commands))
+        for rule in (
+            "never deploy on Fridays",
+            "don't delete files in src/old",
+            "don't drop the ball",
+            "no deploy buttons in the UI",
+        ):
+            with self.subTest(rule=rule):
+                self.assertFalse([c for c in built(rule) if c.kind == "command"])
+        delete = next(c for c in built("don't delete files") if c.kind == "command")
+        self.assertTrue(checks.asked_for(delete, "please delete the old notes file"))
+
+    def test_named_words_obey_conditions(self):
+        for rule in (
+            "don't use useEffect for fetching",
+            "avoid axios in tests",
+            "use fetch instead of axios when loading data",
+            "never use pip in tests",
+            "never run the e2e tests",
+            "never change the API",
+            "never print a whole note",
+            "don't make the text too small",
+        ):
+            with self.subTest(rule=rule):
+                self.assertFalse(built(rule))
+        for place in ("in this project", "in the app", "here"):
+            rule = "don't use useEffect " + place
+            self.assertTrue(any(checks.in_edit(c, edit("useEffect(fn)")) for c in built(rule)), rule)
+        swap = built("use fetch instead of axios")
+        self.assertTrue(any(checks.in_edit(c, edit("axios.get(url)")) for c in swap))
+        self.assertFalse(any(checks.in_edit(c, edit("fetch(url)")) for c in swap))
 
     def test_a_size_limit_ignores_files_that_were_already_too_long(self):
         rule = "keep files under 200 lines"

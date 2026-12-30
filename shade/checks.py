@@ -40,6 +40,11 @@ NARROW = re.compile(
 )
 CALL = re.compile(NOT + r"\s+(?:ever\s+)?(?:run|call|execute|use)\s+((?:[^.`]|`[^`]*`)+)", re.I)
 ORDER = re.compile(r"\b(?:without|before|after|until|except|when|if|in|on|from)\b", re.I)
+PROGRAMS = set(
+    "git npm npx pnpm yarn bun bunx node deno python python3 pip pip3 uv poetry pytest cargo go "
+    "rails rake prisma terraform docker kubectl helm aws curl wget rm".split()
+)
+RUNNER = r"(?:bin/|(?:npx|bundle\s+exec|bunx|pnpm\s+(?:exec|dlx)|uv\s+run|poetry\s+run|python(?:3(?:\.\d+)?)?\s+-m)\s+)?"
 EMOJI = "[\U0001f000-\U0001faff\u2705\u274c\u2728\u26a0\u2b50\u2764\u26a1\ufe0f]"
 HEX = r"(?<![\w&/])#(?:[0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{3})\b"
 ANY_ASK = (
@@ -101,6 +106,16 @@ CONCEPTS = [
     ),
     ("placeholder text", r"\blorem(?: ipsum)?\b|\bplaceholder text\b", r"\blorem ipsum\b", None, True),
 ]
+# Commands that put code live on common hosts.
+SHIPS = (
+    r"|(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?deploy\b|(?:firebase|wrangler|fly|flyctl|railway|cdk|sls|serverless)\s+deploy\b"
+    r"|railway\s+up\b|git\s+push\s+(?:heroku|production|prod)\b"
+)
+# Build output and temporary files are made again, so removing them deletes nobody's work.
+SPARE_PATH = (
+    r"(?:(?:\./)?(?:node_modules|dist|build|coverage|__pycache__|\.next|\.cache|\.pytest_cache)/?(?=\s|$)"
+    r"|(?:/private)?/(?:tmp|var/folders)/(?!\S*\.\.)\S+)"
+)
 # name, words in the rule, the command, words in a request that allow it
 COMMANDS = [
     (
@@ -127,6 +142,38 @@ COMMANDS = [
         r"--no-verify|\bskip\w*\b.*\bhooks?\b",
         r"git\s.*--no-verify\b",
         r"--no-verify|\bskip\b.*\bhooks?\b",
+    ),
+    (
+        "a production deploy",
+        r"^(?:ever )?(?:run |do )?(?:a |any )?(?:auto[- ]?)?deploy\w*(?: \w+){0,2}? (?:to|on|in) (?:the )?prod(?:uction)?\b"
+        r"|^(?:ever )?(?:run |do )?(?:a |any )?prod(?:uction)? deploy",
+        RUNNER + r"(?:(?:vercel|netlify)\b.*\s--prod(?:uction)?(?=\s|$)|vercel\s+(?:promote|redeploy)\b" + SHIPS + ")",
+        r"\bdeploy|\bgo live\b|\bprod(?:uction)?\b|\bship\b",
+    ),
+    (
+        "a deploy",
+        r"^(?:ever )?(?:run |use |do )?(?:a |any )?(?:auto[- ]?)?"
+        r"(?:(?:vercel|netlify|firebase|wrangler|fly|flyctl) )?deploy(?:s|ing|ments?)?"
+        r"(?=$| (?:anything|it|this|the (?:app|site|website)|without|unless|until|before|by|on your own)\b)",
+        RUNNER
+        + r"(?:(?:vercel|netlify)\s+(?:deploy|--prod)\b|vercel(?:\s+--?\S+)*\s*$|vercel\s+(?:promote|redeploy)\b"
+        + SHIPS
+        + ")",
+        r"\bdeploy|\bgo live\b|\bpublish|\bship\b",
+    ),
+    (
+        "deleting files",
+        r"^(?:ever )?(?:delet|remov|eras)\w* (?:(?:any|my|our|the|existing|user) )*(?:files?|folders?|director(?:y|ies))"
+        r"(?=$| (?:without|unless|until|before|on your own)\b)",
+        r"(?:sudo\s+)?(?:(?:rm|unlink|rmdir|trash)\s+(?!(?:-\S+\s+)*(?:" + SPARE_PATH + r"\s*)+$)\S"
+        r"|git\s+rm\s+(?!.*--cached)|find\s.*\s-delete\b)",
+        r"\b(?:delet|remov|eras|clean|rm\b|get rid)",
+    ),
+    (
+        "dropping a table",
+        r"^(?:ever )?drop\w* (?:(?:any|my|our|the|existing|database|db|production|prod) )*(?:tables?|databases?)\b",
+        r"(?is:.*\b(?:psql|mysql|mariadb|sqlite3|duckdb|supabase|wrangler)\b[^|&]*\bdrop\s+(?:table|database)\b)|dropdb\b",
+        r"\bdrop",
     ),
 ]
 
@@ -302,13 +349,29 @@ def _concept(name, ask, look, exts, prose):
     return _line(name, hit, ask, exts, prose, comments=look is None or name == "a TODO" or prose)
 
 
+# A rule about writing to people says nothing about code, so it is checked only in files that can hold a letter.
+LETTERS = re.compile(
+    r"\b(?:e-?mails?|outreach|cover letters?|essays?|captions?|tweets?|(?:blog|social) posts?|messages? to|dms?)\b", re.I
+)
+ABOUT_CODE = re.compile(
+    r"\b(?:code|scripts?|javascript|typescript|js|ts|python|css|functions?|files?|templates?)\b"
+    r"|\b(?:in|on|or|and)\s+(?:(?:the|our|my|this)\s+)?(?:apps?|ui|sites?|websites?|pages?|components?|project|repo)\b",
+    re.I,
+)
+LETTER_FILES = PROSE | {".html", ".eml"}
+
+
 @lru_cache(maxsize=512)
 def build(text, avoid=()):
     """Every exact check in this rule. None means it can only be a reminder."""
     text = " ".join(text.replace("\u2019", "'").split())
-    found = []
+    found, only_letters = [], bool(LETTERS.search(text)) and not ABOUT_CODE.search(text)
+    narrowed = set()
     for part in BAD.findall(text):
         part = part.strip(" .")
+        narrow = NARROW.search(part)
+        if narrow:
+            narrowed.update(word for word in avoid if mark(word).search(part, 0, narrow.start()))
         for name, words, look, ask in COMMANDS:
             if re.search(words, part, re.I):
                 found.append(
@@ -317,7 +380,11 @@ def build(text, avoid=()):
                     )
                 )
                 break
-        if SPARE.match(part) or NARROW.search(part):
+        else:
+            if not narrow and (command := _plain_command(part)) and command not in avoid:
+                found.append(_command(command, text))
+                continue
+        if SPARE.match(part) or narrow:
             continue
         for concept in CONCEPTS:
             wanted = re.search(concept[1], part, re.I)
@@ -334,14 +401,16 @@ def build(text, avoid=()):
             found.append(_color("black", "black"))
     named = " ".join(c.name for c in found).lower().split()
     for word in avoid:
-        if word.lower() in named:
+        if word.lower() in named or word in narrowed:
             continue
         found.append(_line(word, lambda line, path, p=mark(word): bool(p.search(line)), mark(word)))
-        found.append(
-            SimpleNamespace(
-                kind="command", name=word, hit=re.compile(re.escape(word) + r"(?=\s|$)"), ask=mark(word)
-            )
-        )
+        found.append(_command(word, text))
+    if only_letters:
+        # A check made just for code, such as a semicolon at the end of a line, has no meaning in a letter.
+        found = [c for c in found if c.kind != "line" or not c.exts or not c.exts <= CODE]
+        for check in found:
+            if check.kind == "line":
+                check.exts = LETTER_FILES & (check.exts or LETTER_FILES)
     found += _shell(text)
     protected = PROTECT.search(text)
     targets = _targets(protected[1]) if protected else []
@@ -373,6 +442,25 @@ def build(text, avoid=()):
     return tuple(found)
 
 
+def _plain_command(part):
+    """Without code marks, require a known program or an explicit command with a flag."""
+    command = re.sub(r"^(?:ever )?(?:run|call|execute|use) ", "", part, flags=re.I)
+    if not re.fullmatch(r"\w[\w.-]*(?: [\w@./:=+-]+)*", command):
+        return
+    program = command.partition(" ")[0]
+    if program in PROGRAMS or (command != part and re.search(r" --?[a-zA-Z]", command)):
+        return command
+
+
+def _command(command, text):
+    look, ask = r"\s+".join(re.escape(w) for w in command.split()), mark(command)
+    if re.match(r"pip(?!\w)", command) and "pip3" not in text:
+        # pip3 is the same program under another name, unless the rule tells the two apart.
+        look = r"pip(?:3(?:\.\d+)?)?" + look[3:]
+        ask = re.compile(ask.pattern + r"|(?<![\w.-])" + look + r"(?![\w-])", re.I)
+    return SimpleNamespace(kind="command", name=command, hit=re.compile(RUNNER + look + r"(?=\s|$)"), ask=ask)
+
+
 def _shell(text):
     """Commands a rule names in code marks, such as "never run `terraform apply`"."""
     found = []
@@ -402,7 +490,7 @@ def _targets(text):
         word = raw.strip("`'\",()").rstrip(".")
         if not word.strip("/"):
             continue
-        if "/" in word or word.startswith("*.") or re.search(r"\w\.[a-z]\w{0,7}$", word):
+        if "/" in word or word.startswith("*.") or re.search(r"^\.\w[\w.-]*$|\w\.[a-z]\w{0,7}$", word):
             found.append(word)
         elif re.fullmatch(r"lock-?files?", word, re.I):
             found.extend(LOCKS)
@@ -430,6 +518,9 @@ def protects(check, path):
                 return True
         elif clean.rstrip("s") == "migration":
             if any(p.lower() in ("migrations", "migration", "migrate") for p in parts[:-1]):
+                return True
+        elif clean == ".env" and parts and parts[-1].startswith(".env."):
+            if not parts[-1].endswith((".example", ".sample", ".template")):
                 return True
         elif clean in parts:
             return True
@@ -466,6 +557,11 @@ def in_line(check, line, path):
 
 def in_command(check, command):
     """Compare the program that ran, so a search for the word is fine."""
+    if check.name == "dropping a table":
+        # The SQL sits inside the quotes, so read them. A search for the words is still fine.
+        search = r"\s*(?:sudo\s+)?(?:grep|rg|echo|printf|cat|git)\s"
+        parts = re.split(r"&&|\|\||[|]", command)
+        return any(check.hit.match(part.strip()) and not re.match(search, part) for part in parts)
     # A "|" inside quotes is part of a search, not a new command.
     bare = re.sub(r"'[^']*'|\"(?:\\.|[^\"\\])*\"", "''", command)
     for part in re.split(r"&&|\|\||[;|\n]", bare):
